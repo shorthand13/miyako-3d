@@ -579,6 +579,61 @@ export default function MiyakoViewer() {
     const ogami = createIslandMesh(OGAMI_COAST, 0.8);
     scene.add(ogami);
 
+    // City lights — clusters of small warm glowing points over populated areas,
+    // invisible by day and fading in at night (driven by lighting.starOpacity).
+    const glowCanvas = document.createElement("canvas");
+    glowCanvas.width = 64;
+    glowCanvas.height = 64;
+    const glowCtx = glowCanvas.getContext("2d")!;
+    const glowGrad = glowCtx.createRadialGradient(32, 32, 0, 32, 32, 32);
+    glowGrad.addColorStop(0, "rgba(255,255,255,1)");
+    glowGrad.addColorStop(0.4, "rgba(255,255,255,0.6)");
+    glowGrad.addColorStop(1, "rgba(255,255,255,0)");
+    glowCtx.fillStyle = glowGrad;
+    glowCtx.fillRect(0, 0, 64, 64);
+    const glowTexture = new THREE.CanvasTexture(glowCanvas);
+
+    const CITY_LIGHT_CLUSTERS: { lat: number; lng: number; radiusX: number; radiusZ: number; count: number; colors: string[] }[] = [
+      // Hirara — the main town, between the city hall and Painagama Beach
+      { lat: 24.797, lng: 125.281, radiusX: 11, radiusZ: 9, count: 220, colors: ["#ffdd99", "#ffc373", "#ffe9c2"] },
+      // Shimojishima Airport — runway/terminal lights, cooler white
+      { lat: 24.8254194, lng: 125.1444762, radiusX: 3.5, radiusZ: 2, count: 30, colors: ["#dfeaff", "#ffffff"] },
+      // Yonaha Maehama resort strip
+      { lat: 24.7455329, lng: 125.2581422, radiusX: 4.5, radiusZ: 1.8, count: 45, colors: ["#ffdd99", "#ffe9c2"] },
+    ];
+
+    const cityLightPositions: number[] = [];
+    const cityLightColors: number[] = [];
+    const tmpColor = new THREE.Color();
+    CITY_LIGHT_CLUSTERS.forEach((cluster) => {
+      const [cx, cz] = geoToXZ(cluster.lng, cluster.lat);
+      for (let i = 0; i < cluster.count; i++) {
+        const angle = Math.random() * Math.PI * 2;
+        const r = Math.pow(Math.random(), 1.6);
+        const x = cx + Math.cos(angle) * r * cluster.radiusX;
+        const z = cz + Math.sin(angle) * r * cluster.radiusZ;
+        cityLightPositions.push(x, 2.6, z);
+        tmpColor.set(cluster.colors[Math.floor(Math.random() * cluster.colors.length)]);
+        cityLightColors.push(tmpColor.r, tmpColor.g, tmpColor.b);
+      }
+    });
+
+    const cityLightsGeo = new THREE.BufferGeometry();
+    cityLightsGeo.setAttribute("position", new THREE.Float32BufferAttribute(cityLightPositions, 3));
+    cityLightsGeo.setAttribute("color", new THREE.Float32BufferAttribute(cityLightColors, 3));
+    const cityLightsMat = new THREE.PointsMaterial({
+      size: 2.2,
+      map: glowTexture,
+      vertexColors: true,
+      transparent: true,
+      opacity: lighting.starOpacity,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      sizeAttenuation: true,
+    });
+    const cityLights = new THREE.Points(cityLightsGeo, cityLightsMat);
+    scene.add(cityLights);
+
     // Inter-island shallow reef lagoon
     const lagoonShape = new THREE.Shape();
     const lagoonPoints: [number, number][] = [
@@ -1107,6 +1162,7 @@ export default function MiyakoViewer() {
       haloMat.opacity = preset.haloOpacity;
       moonMat.opacity = preset.moonOpacity;
       starMat.opacity = preset.starOpacity;
+      cityLightsMat.opacity = preset.starOpacity;
 
       renderer.toneMappingExposure = preset.toneMappingExposure;
 
