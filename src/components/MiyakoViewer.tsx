@@ -47,6 +47,16 @@ function geoToXZ(lng: number, lat: number): [number, number] {
   return [x, z];
 }
 
+// Camera view presets, switchable from the UI
+const [HIRARA_X, HIRARA_Z] = geoToXZ(125.281, 24.797); // main town, used for the street-level view
+const CAMERA_VIEWS: { id: string; label: string; position: THREE.Vector3; target: THREE.Vector3 }[] = [
+  { id: "overview", label: "俯瞰", position: new THREE.Vector3(0, 180, 60), target: new THREE.Vector3(0, 0, 0) },
+  // Kept slightly off perfectly vertical (not (0, y, 0)) — OrbitControls' spherical
+  // coordinates become numerically unstable right at the pole, causing a visible snap.
+  { id: "topdown", label: "真上から", position: new THREE.Vector3(0, 320, 45), target: new THREE.Vector3(0, 0, 0) },
+  { id: "street", label: "街並み", position: new THREE.Vector3(HIRARA_X + 14, 8, HIRARA_Z + 14), target: new THREE.Vector3(HIRARA_X, 2, HIRARA_Z) },
+];
+
 // Simple noise function for terrain
 function noise2D(x: number, z: number, seed = 0): number {
   const n = Math.sin(x * 12.9898 + z * 78.233 + seed) * 43758.5453;
@@ -314,6 +324,7 @@ export default function MiyakoViewer() {
   const containerRef = useRef<HTMLDivElement>(null);
   const [selectedLandmark, setSelectedLandmark] = useState<Landmark | null>(null);
   const [isFlying, setIsFlying] = useState(false);
+  const [activeView, setActiveView] = useState("overview");
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
@@ -323,6 +334,12 @@ export default function MiyakoViewer() {
 
   useEffect(() => {
     if (!containerRef.current) return;
+
+    // Defensive: in dev, React Strict Mode double-invokes this effect (mount → cleanup → mount).
+    // If a previous canvas is somehow still attached, remove it so we never render two scenes at once.
+    while (containerRef.current.firstChild) {
+      containerRef.current.removeChild(containerRef.current.firstChild);
+    }
 
     const scene = new THREE.Scene();
 
@@ -1184,17 +1201,12 @@ export default function MiyakoViewer() {
     };
   }, []);
 
-  function flyTo(landmark: Landmark) {
+  function flyToPosition(cameraTarget: THREE.Vector3, lookAtTarget: THREE.Vector3, duration = 1500) {
     if (!cameraRef.current || !controlsRef.current || isFlying) return;
     setIsFlying(true);
 
-    const [tx, tz] = geoToXZ(landmark.lng, landmark.lat);
-    const target = new THREE.Vector3(tx, 0, tz);
-    const cameraTarget = new THREE.Vector3(tx + 8, 15, tz + 8);
-
     const startPos = cameraRef.current.position.clone();
     const startTarget = controlsRef.current.target.clone();
-    const duration = 1500;
     const startTime = Date.now();
 
     const animateFly = () => {
@@ -1202,12 +1214,24 @@ export default function MiyakoViewer() {
       const t = Math.min(elapsed / duration, 1);
       const ease = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
       cameraRef.current!.position.lerpVectors(startPos, cameraTarget, ease);
-      controlsRef.current!.target.lerpVectors(startTarget, target, ease);
+      controlsRef.current!.target.lerpVectors(startTarget, lookAtTarget, ease);
       controlsRef.current!.update();
       if (t < 1) requestAnimationFrame(animateFly);
       else setIsFlying(false);
     };
     animateFly();
+  }
+
+  function flyTo(landmark: Landmark) {
+    const [tx, tz] = geoToXZ(landmark.lng, landmark.lat);
+    flyToPosition(new THREE.Vector3(tx + 8, 15, tz + 8), new THREE.Vector3(tx, 0, tz));
+  }
+
+  function setCameraView(viewId: string) {
+    const view = CAMERA_VIEWS.find((v) => v.id === viewId);
+    if (!view) return;
+    setActiveView(viewId);
+    flyToPosition(view.position.clone(), view.target.clone(), 1800);
   }
 
   return (
@@ -1253,6 +1277,21 @@ export default function MiyakoViewer() {
           </button>
         </div>
       )}
+
+      <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-10 flex gap-1 bg-black/40 backdrop-blur-md rounded-full p-1">
+        {CAMERA_VIEWS.map((view) => (
+          <button
+            key={view.id}
+            onClick={() => setCameraView(view.id)}
+            disabled={isFlying}
+            className={`px-4 py-1.5 rounded-full text-xs font-medium transition-colors disabled:opacity-50 ${
+              activeView === view.id ? "bg-teal-600 text-white" : "text-white/70 hover:bg-white/10"
+            }`}
+          >
+            {view.label}
+          </button>
+        ))}
+      </div>
 
       <div className="absolute bottom-4 right-4 z-10 text-white/40 text-xs">
         ドラッグ: 回転 / スクロール: ズーム / ピンをクリック: 詳細
