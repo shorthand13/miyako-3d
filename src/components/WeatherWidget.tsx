@@ -56,7 +56,11 @@ function useMiyakoClock() {
   }).format(now);
 }
 
-export default function WeatherWidget() {
+interface WeatherWidgetProps {
+  onWeatherChange?: (weatherCode: number | null) => void;
+}
+
+export default function WeatherWidget({ onWeatherChange }: WeatherWidgetProps = {}) {
   const [weather, setWeather] = useState<WeatherData | null>(null);
   const [error, setError] = useState(false);
   const clockText = useMiyakoClock();
@@ -76,9 +80,13 @@ export default function WeatherWidget() {
           temperature: data.current.temperature_2m,
           weatherCode: data.current.weather_code,
         });
+        onWeatherChange?.(data.current.weather_code);
       } catch (err) {
         console.error("Weather fetch failed:", err);
-        if (!cancelled) setError(true);
+        if (!cancelled) {
+          setError(true);
+          onWeatherChange?.(null);
+        }
       }
     }
 
@@ -88,6 +96,7 @@ export default function WeatherWidget() {
       cancelled = true;
       clearInterval(interval);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   return (

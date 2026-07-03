@@ -5,6 +5,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { Water } from "three/examples/jsm/objects/Water.js";
 import WeatherWidget from "./WeatherWidget";
+import { getLightingForHour, getMiyakoHour } from "@/lib/timeOfDay";
 import {
   MIYAKO_COAST,
   IRABU_COAST,
@@ -318,32 +319,33 @@ export default function MiyakoViewer() {
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const pinMeshesRef = useRef<THREE.Mesh[]>([]);
   const selectedLandmarkRef = useRef<Landmark | null>(null);
+  const cloudinessUpdateRef = useRef<(code: number | null) => void>(() => {});
 
   useEffect(() => {
     if (!containerRef.current) return;
 
     const scene = new THREE.Scene();
 
-    // Sunset sky gradient
+    // Time-of-day lighting preset (recomputed periodically to track real time)
+    let lighting = getLightingForHour(getMiyakoHour());
+
+    function paintSky(ctx: CanvasRenderingContext2D, preset: ReturnType<typeof getLightingForHour>) {
+      const grad = ctx.createLinearGradient(0, 0, 0, 512);
+      preset.sky.forEach((stop) => grad.addColorStop(stop.offset, stop.color));
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, 1, 512);
+    }
+
     const skyCanvas = document.createElement("canvas");
     skyCanvas.width = 1;
     skyCanvas.height = 512;
     const skyCtx = skyCanvas.getContext("2d")!;
-    const skyGrad = skyCtx.createLinearGradient(0, 0, 0, 512);
-    skyGrad.addColorStop(0, "#0b1a3e");      // deep blue top
-    skyGrad.addColorStop(0.3, "#1a3a6e");    // mid blue
-    skyGrad.addColorStop(0.5, "#4a6fa0");    // light blue
-    skyGrad.addColorStop(0.65, "#e8a860");   // golden
-    skyGrad.addColorStop(0.8, "#e07040");    // orange
-    skyGrad.addColorStop(0.9, "#c04050");    // reddish
-    skyGrad.addColorStop(1, "#882255");      // deep purple horizon
-    skyCtx.fillStyle = skyGrad;
-    skyCtx.fillRect(0, 0, 1, 512);
+    paintSky(skyCtx, lighting);
     const skyTexture = new THREE.CanvasTexture(skyCanvas);
     skyTexture.magFilter = THREE.LinearFilter;
     scene.background = skyTexture;
 
-    scene.fog = new THREE.FogExp2(0xd08050, 0.0012);
+    scene.fog = new THREE.FogExp2(new THREE.Color(lighting.fogColor).getHex(), lighting.fogDensity);
 
     const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.1, 1500);
     camera.position.set(0, 180, 60);
@@ -356,7 +358,7 @@ export default function MiyakoViewer() {
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.3;
+    renderer.toneMappingExposure = lighting.toneMappingExposure;
     containerRef.current.appendChild(renderer.domElement);
     rendererRef.current = renderer;
 
@@ -368,13 +370,13 @@ export default function MiyakoViewer() {
     controls.maxDistance = 500;
     controlsRef.current = controls;
 
-    // Sunset lighting
-    const ambientLight = new THREE.AmbientLight(0xffeedd, 0.7);
+    // Time-of-day lighting
+    const ambientLight = new THREE.AmbientLight(new THREE.Color(lighting.ambientColor).getHex(), lighting.ambientIntensity);
     scene.add(ambientLight);
 
-    // Sun (low angle, warm)
-    const sunLight = new THREE.DirectionalLight(0xffbb66, 2.5);
-    sunLight.position.set(-60, 35, -40);
+    // Sun / moon (low angle, warm during day, cool + dim at night)
+    const sunLight = new THREE.DirectionalLight(new THREE.Color(lighting.sunColor).getHex(), lighting.sunIntensity);
+    sunLight.position.set(...lighting.sunPosition);
     sunLight.castShadow = true;
     sunLight.shadow.mapSize.width = 2048;
     sunLight.shadow.mapSize.height = 2048;
@@ -386,21 +388,25 @@ export default function MiyakoViewer() {
     sunLight.shadow.camera.bottom = -200;
     scene.add(sunLight);
 
-    // Hemisphere light (warm sky / cool ground)
-    const hemiLight = new THREE.HemisphereLight(0xffeedd, 0x446688, 0.8);
+    // Hemisphere light (sky / ground)
+    const hemiLight = new THREE.HemisphereLight(
+      new THREE.Color(lighting.hemiSkyColor).getHex(),
+      new THREE.Color(lighting.hemiGroundColor).getHex(),
+      lighting.hemiIntensity
+    );
     scene.add(hemiLight);
 
-    // Fill light from opposite side (subtle blue)
-    const fillLight = new THREE.DirectionalLight(0x8899cc, 0.6);
+    // Fill light from opposite side
+    const fillLight = new THREE.DirectionalLight(new THREE.Color(lighting.fillColor).getHex(), lighting.fillIntensity);
     fillLight.position.set(40, 40, 50);
     scene.add(fillLight);
 
-    // Sun glow (visible sun disc on horizon)
+    // Sun glow (visible sun disc on horizon, fades out at night)
     const sunGlowGeo = new THREE.SphereGeometry(8, 32, 32);
     const sunGlowMat = new THREE.MeshBasicMaterial({
       color: 0xffcc66,
       transparent: true,
-      opacity: 0.8,
+      opacity: lighting.sunGlowOpacity,
     });
     const sunGlow = new THREE.Mesh(sunGlowGeo, sunGlowMat);
     sunGlow.position.set(-180, 15, -120);
@@ -411,16 +417,52 @@ export default function MiyakoViewer() {
     const haloMat = new THREE.MeshBasicMaterial({
       color: 0xff9944,
       transparent: true,
-      opacity: 0.15,
+      opacity: lighting.haloOpacity,
     });
     const halo = new THREE.Mesh(haloGeo, haloMat);
     halo.position.copy(sunGlow.position);
     scene.add(halo);
 
-    // Clouds
+    // Moon (fades in at night, opposite side of sky from the sun)
+    const moonGeo = new THREE.SphereGeometry(6, 32, 32);
+    const moonMat = new THREE.MeshBasicMaterial({
+      color: 0xeaeef5,
+      transparent: true,
+      opacity: lighting.moonOpacity,
+    });
+    const moon = new THREE.Mesh(moonGeo, moonMat);
+    moon.position.set(160, 90, 100);
+    scene.add(moon);
+
+    // Stars (fade in at night)
+    const starCount = 800;
+    const starPositions = new Float32Array(starCount * 3);
+    for (let i = 0; i < starCount; i++) {
+      const radius = 550 + Math.random() * 300;
+      const theta = Math.random() * Math.PI * 2;
+      const phi = Math.acos(Math.random() * 0.85); // keep stars above horizon
+      starPositions[i * 3] = radius * Math.sin(phi) * Math.cos(theta);
+      starPositions[i * 3 + 1] = radius * Math.cos(phi);
+      starPositions[i * 3 + 2] = radius * Math.sin(phi) * Math.sin(theta);
+    }
+    const starGeo = new THREE.BufferGeometry();
+    starGeo.setAttribute("position", new THREE.BufferAttribute(starPositions, 3));
+    const starMat = new THREE.PointsMaterial({
+      color: 0xffffff,
+      size: 1.4,
+      transparent: true,
+      opacity: lighting.starOpacity,
+      depthWrite: false,
+    });
+    const stars = new THREE.Points(starGeo, starMat);
+    scene.add(stars);
+
+    // Clouds — a larger pool is pre-built, but only a fraction is shown at once;
+    // the visible fraction reacts to the current weather (more clouds when cloudy).
     const cloudGroup = new THREE.Group();
-    const cloudCount = 25;
-    for (let i = 0; i < cloudCount; i++) {
+    const CLOUD_POOL_SIZE = 60;
+    const DEFAULT_CLOUD_FRACTION = 0.4; // ~used until weather data arrives
+    for (let i = 0; i < CLOUD_POOL_SIZE; i++) {
       const cloudGeo = new THREE.SphereGeometry(
         3 + Math.random() * 6,
         8,
@@ -442,9 +484,33 @@ export default function MiyakoViewer() {
         (Math.random() - 0.5) * 600
       );
       cloud.rotation.y = Math.random() * Math.PI;
+      cloud.visible = i < CLOUD_POOL_SIZE * DEFAULT_CLOUD_FRACTION;
       cloudGroup.add(cloud);
     }
     scene.add(cloudGroup);
+
+    // WMO weather code -> how much of the sky should be clouded (0 = clear, 1 = fully overcast)
+    const cloudFractionForWeatherCode = (code: number | null) => {
+      if (code === null) return DEFAULT_CLOUD_FRACTION;
+      if (code === 0) return 0.15; // clear
+      if (code === 1) return 0.3; // mainly clear
+      if (code === 2) return 0.55; // partly cloudy
+      if (code === 3) return 0.85; // overcast
+      if (code === 45 || code === 48) return 0.9; // fog
+      if (code >= 51 && code <= 67) return 0.85; // drizzle / rain
+      if (code >= 71 && code <= 77) return 0.85; // snow
+      if (code >= 80 && code <= 82) return 0.9; // showers
+      if (code >= 95) return 1; // thunderstorm
+      return DEFAULT_CLOUD_FRACTION;
+    };
+    const applyCloudiness = (code: number | null) => {
+      const fraction = cloudFractionForWeatherCode(code);
+      const visibleCount = Math.round(CLOUD_POOL_SIZE * fraction);
+      cloudGroup.children.forEach((cloud, i) => {
+        cloud.visible = i < visibleCount;
+      });
+    };
+    cloudinessUpdateRef.current = applyCloudiness;
 
     // Ocean
     const oceanGeo = new THREE.PlaneGeometry(800, 800);
@@ -478,7 +544,7 @@ export default function MiyakoViewer() {
       textureHeight: 512,
       waterNormals,
       sunDirection: new THREE.Vector3(-0.5, 0.3, -0.4).normalize(),
-      sunColor: 0xffbb66,
+      sunColor: new THREE.Color(lighting.waterSunColor).getHex(),
       waterColor: 0x0a3050,
       distortionScale: 1.5,
       fog: false,
@@ -936,18 +1002,6 @@ export default function MiyakoViewer() {
     });
     pinMeshesRef.current = pinMeshes;
 
-    // Sparse stars (visible in upper sky during sunset)
-    const starGeo = new THREE.BufferGeometry();
-    const starPositions = new Float32Array(500 * 3);
-    for (let i = 0; i < 500; i++) {
-      starPositions[i * 3] = (Math.random() - 0.5) * 800;
-      starPositions[i * 3 + 1] = Math.random() * 100 + 60;
-      starPositions[i * 3 + 2] = (Math.random() - 0.5) * 800;
-    }
-    starGeo.setAttribute("position", new THREE.BufferAttribute(starPositions, 3));
-    const starMat = new THREE.PointsMaterial({ color: 0xffffff, size: 0.2, transparent: true, opacity: 0.4 });
-    scene.add(new THREE.Points(starGeo, starMat));
-
     // Click handler
     const onClick = (event: MouseEvent) => {
       const rect = renderer.domElement.getBoundingClientRect();
@@ -1027,10 +1081,48 @@ export default function MiyakoViewer() {
     };
     window.addEventListener("resize", onResize);
 
+    // Re-apply lighting to match real time-of-day every minute
+    const applyLighting = (preset: ReturnType<typeof getLightingForHour>) => {
+      lighting = preset;
+      paintSky(skyCtx, preset);
+      skyTexture.needsUpdate = true;
+
+      scene.fog = new THREE.FogExp2(new THREE.Color(preset.fogColor).getHex(), preset.fogDensity);
+
+      ambientLight.color.set(preset.ambientColor);
+      ambientLight.intensity = preset.ambientIntensity;
+
+      sunLight.color.set(preset.sunColor);
+      sunLight.intensity = preset.sunIntensity;
+      sunLight.position.set(...preset.sunPosition);
+
+      hemiLight.color.set(preset.hemiSkyColor);
+      hemiLight.groundColor.set(preset.hemiGroundColor);
+      hemiLight.intensity = preset.hemiIntensity;
+
+      fillLight.color.set(preset.fillColor);
+      fillLight.intensity = preset.fillIntensity;
+
+      sunGlowMat.opacity = preset.sunGlowOpacity;
+      haloMat.opacity = preset.haloOpacity;
+      moonMat.opacity = preset.moonOpacity;
+      starMat.opacity = preset.starOpacity;
+
+      renderer.toneMappingExposure = preset.toneMappingExposure;
+
+      if (water) {
+        (water.material.uniforms["sunColor"].value as THREE.Color).set(preset.waterSunColor);
+      }
+    };
+    const timeOfDayInterval = setInterval(() => {
+      applyLighting(getLightingForHour(getMiyakoHour()));
+    }, 60 * 1000);
+
     return () => {
       window.removeEventListener("resize", onResize);
       renderer.domElement.removeEventListener("click", onClick);
       renderer.domElement.removeEventListener("mousemove", onMouseMove);
+      clearInterval(timeOfDayInterval);
       containerRef.current?.removeChild(renderer.domElement);
       renderer.dispose();
     };
@@ -1071,7 +1163,7 @@ export default function MiyakoViewer() {
           <h1 className="text-2xl font-bold text-white drop-shadow-lg">宮古島 3D Map</h1>
           <p className="text-sm text-white/70">Miyako Island, Okinawa</p>
         </div>
-        <WeatherWidget />
+        <WeatherWidget onWeatherChange={(code) => cloudinessUpdateRef.current(code)} />
       </div>
 
       <div className="absolute top-4 right-4 z-10 bg-black/50 backdrop-blur-md rounded-xl p-3 max-h-[80vh] overflow-y-auto w-56">
