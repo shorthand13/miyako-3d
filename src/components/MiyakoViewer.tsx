@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { Water } from "three/examples/jsm/objects/Water.js";
+import WeatherWidget from "./WeatherWidget";
 import {
   MIYAKO_COAST,
   IRABU_COAST,
@@ -321,8 +322,6 @@ export default function MiyakoViewer() {
   useEffect(() => {
     if (!containerRef.current) return;
 
-    const isMobile = window.innerWidth < 768 || /iPhone|iPad|Android/i.test(navigator.userAgent);
-
     const scene = new THREE.Scene();
 
     // Sunset sky gradient
@@ -351,10 +350,10 @@ export default function MiyakoViewer() {
     camera.lookAt(0, 0, 0);
     cameraRef.current = camera;
 
-    const renderer = new THREE.WebGLRenderer({ antialias: !isMobile });
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setSize(window.innerWidth, window.innerHeight);
-    renderer.setPixelRatio(isMobile ? 1 : Math.min(window.devicePixelRatio, 2));
-    renderer.shadowMap.enabled = !isMobile;
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.3;
@@ -376,32 +375,28 @@ export default function MiyakoViewer() {
     // Sun (low angle, warm)
     const sunLight = new THREE.DirectionalLight(0xffbb66, 2.5);
     sunLight.position.set(-60, 35, -40);
-    sunLight.castShadow = !isMobile;
-    if (!isMobile) {
-      sunLight.shadow.mapSize.width = 2048;
-      sunLight.shadow.mapSize.height = 2048;
-      sunLight.shadow.camera.near = 0.5;
-      sunLight.shadow.camera.far = 400;
-      sunLight.shadow.camera.left = -200;
-      sunLight.shadow.camera.right = 200;
-      sunLight.shadow.camera.top = 200;
-      sunLight.shadow.camera.bottom = -200;
-    }
+    sunLight.castShadow = true;
+    sunLight.shadow.mapSize.width = 2048;
+    sunLight.shadow.mapSize.height = 2048;
+    sunLight.shadow.camera.near = 0.5;
+    sunLight.shadow.camera.far = 400;
+    sunLight.shadow.camera.left = -200;
+    sunLight.shadow.camera.right = 200;
+    sunLight.shadow.camera.top = 200;
+    sunLight.shadow.camera.bottom = -200;
     scene.add(sunLight);
 
     // Hemisphere light (warm sky / cool ground)
     const hemiLight = new THREE.HemisphereLight(0xffeedd, 0x446688, 0.8);
     scene.add(hemiLight);
 
-    // Fill light from opposite side (subtle blue) — skip on mobile
-    if (!isMobile) {
-      const fillLight = new THREE.DirectionalLight(0x8899cc, 0.6);
-      fillLight.position.set(40, 40, 50);
-      scene.add(fillLight);
-    }
+    // Fill light from opposite side (subtle blue)
+    const fillLight = new THREE.DirectionalLight(0x8899cc, 0.6);
+    fillLight.position.set(40, 40, 50);
+    scene.add(fillLight);
 
     // Sun glow (visible sun disc on horizon)
-    const sunGlowGeo = new THREE.SphereGeometry(8, isMobile ? 12 : 32, isMobile ? 12 : 32);
+    const sunGlowGeo = new THREE.SphereGeometry(8, 32, 32);
     const sunGlowMat = new THREE.MeshBasicMaterial({
       color: 0xffcc66,
       transparent: true,
@@ -411,22 +406,20 @@ export default function MiyakoViewer() {
     sunGlow.position.set(-180, 15, -120);
     scene.add(sunGlow);
 
-    // Sun halo (skip on mobile)
-    if (!isMobile) {
-      const haloGeo = new THREE.SphereGeometry(20, 32, 32);
-      const haloMat = new THREE.MeshBasicMaterial({
-        color: 0xff9944,
-        transparent: true,
-        opacity: 0.15,
-      });
-      const halo = new THREE.Mesh(haloGeo, haloMat);
-      halo.position.copy(sunGlow.position);
-      scene.add(halo);
-    }
+    // Sun halo
+    const haloGeo = new THREE.SphereGeometry(20, 32, 32);
+    const haloMat = new THREE.MeshBasicMaterial({
+      color: 0xff9944,
+      transparent: true,
+      opacity: 0.15,
+    });
+    const halo = new THREE.Mesh(haloGeo, haloMat);
+    halo.position.copy(sunGlow.position);
+    scene.add(halo);
 
     // Clouds
     const cloudGroup = new THREE.Group();
-    const cloudCount = isMobile ? 3 : 25;
+    const cloudCount = 25;
     for (let i = 0; i < cloudCount; i++) {
       const cloudGeo = new THREE.SphereGeometry(
         3 + Math.random() * 6,
@@ -457,87 +450,70 @@ export default function MiyakoViewer() {
     const oceanGeo = new THREE.PlaneGeometry(800, 800);
     let water: Water | null = null;
 
-    if (isMobile) {
-      const oceanMat = new THREE.MeshStandardMaterial({
-        color: 0x0a3050,
-        roughness: 0.3,
-        metalness: 0.2,
-        transparent: true,
-        opacity: 0.9,
-      });
-      const oceanMesh = new THREE.Mesh(oceanGeo, oceanMat);
-      oceanMesh.rotation.x = -Math.PI / 2;
-      oceanMesh.position.y = -0.5;
-      scene.add(oceanMesh);
-    } else {
-      const waterNormalsCanvas = document.createElement("canvas");
-      const wnSize = 512;
-      waterNormalsCanvas.width = wnSize;
-      waterNormalsCanvas.height = wnSize;
-      const wnCtx = waterNormalsCanvas.getContext("2d")!;
-      const wnData = wnCtx.createImageData(wnSize, wnSize);
-      for (let i = 0; i < wnSize; i++) {
-        for (let j = 0; j < wnSize; j++) {
-          const idx = (i * wnSize + j) * 4;
-          const u = j / wnSize * Math.PI * 2;
-          const v = i / wnSize * Math.PI * 2;
-          const dx = Math.sin(u * 3) * 0.04 + Math.sin(u * 7 + v * 5) * 0.02 + Math.sin(u * 13 + v * 11) * 0.01;
-          const dy = Math.sin(v * 3) * 0.04 + Math.sin(v * 7 + u * 5) * 0.02 + Math.cos(u * 11 + v * 13) * 0.01;
-          wnData.data[idx] = (dx + 0.5) * 255;
-          wnData.data[idx + 1] = (dy + 0.5) * 255;
-          wnData.data[idx + 2] = 255;
-          wnData.data[idx + 3] = 255;
-        }
+    const waterNormalsCanvas = document.createElement("canvas");
+    const wnSize = 512;
+    waterNormalsCanvas.width = wnSize;
+    waterNormalsCanvas.height = wnSize;
+    const wnCtx = waterNormalsCanvas.getContext("2d")!;
+    const wnData = wnCtx.createImageData(wnSize, wnSize);
+    for (let i = 0; i < wnSize; i++) {
+      for (let j = 0; j < wnSize; j++) {
+        const idx = (i * wnSize + j) * 4;
+        const u = j / wnSize * Math.PI * 2;
+        const v = i / wnSize * Math.PI * 2;
+        const dx = Math.sin(u * 3) * 0.04 + Math.sin(u * 7 + v * 5) * 0.02 + Math.sin(u * 13 + v * 11) * 0.01;
+        const dy = Math.sin(v * 3) * 0.04 + Math.sin(v * 7 + u * 5) * 0.02 + Math.cos(u * 11 + v * 13) * 0.01;
+        wnData.data[idx] = (dx + 0.5) * 255;
+        wnData.data[idx + 1] = (dy + 0.5) * 255;
+        wnData.data[idx + 2] = 255;
+        wnData.data[idx + 3] = 255;
       }
-      wnCtx.putImageData(wnData, 0, 0);
-      const waterNormals = new THREE.CanvasTexture(waterNormalsCanvas);
-      waterNormals.wrapS = waterNormals.wrapT = THREE.RepeatWrapping;
-
-      water = new Water(oceanGeo, {
-        textureWidth: 512,
-        textureHeight: 512,
-        waterNormals,
-        sunDirection: new THREE.Vector3(-0.5, 0.3, -0.4).normalize(),
-        sunColor: 0xffbb66,
-        waterColor: 0x0a3050,
-        distortionScale: 1.5,
-        fog: false,
-        alpha: 0.9,
-      });
-      water.rotation.x = -Math.PI / 2;
-      water.position.y = -0.5;
-      scene.add(water);
     }
+    wnCtx.putImageData(wnData, 0, 0);
+    const waterNormals = new THREE.CanvasTexture(waterNormalsCanvas);
+    waterNormals.wrapS = waterNormals.wrapT = THREE.RepeatWrapping;
+
+    water = new Water(oceanGeo, {
+      textureWidth: 512,
+      textureHeight: 512,
+      waterNormals,
+      sunDirection: new THREE.Vector3(-0.5, 0.3, -0.4).normalize(),
+      sunColor: 0xffbb66,
+      waterColor: 0x0a3050,
+      distortionScale: 1.5,
+      fog: false,
+      alpha: 0.9,
+    });
+    water.rotation.x = -Math.PI / 2;
+    water.position.y = -0.5;
+    scene.add(water);
 
     // Islands with real coastlines
-    const miyako = createIslandMesh(MIYAKO_COAST, 1.5, isMobile);
+    const miyako = createIslandMesh(MIYAKO_COAST, 1.5);
     scene.add(miyako);
 
     // Irabu + Shimoji (rendered as one island group)
-    const irabu = createIslandMesh(IRABU_COAST, 1.2, isMobile);
+    const irabu = createIslandMesh(IRABU_COAST, 1.2);
     scene.add(irabu);
-    const shimoji = createIslandMesh(SHIMOJI_COAST, 1.0, isMobile);
+    const shimoji = createIslandMesh(SHIMOJI_COAST, 1.0);
     scene.add(shimoji);
 
-    const kurima = createIslandMesh(KURIMA_COAST, 0.8, isMobile);
+    const kurima = createIslandMesh(KURIMA_COAST, 0.8);
     scene.add(kurima);
 
-    const ikema = createIslandMesh(IKEMA_COAST, 0.8, isMobile);
+    const ikema = createIslandMesh(IKEMA_COAST, 0.8);
     scene.add(ikema);
 
-    if (!isMobile) {
-      const tarama = createIslandMesh(TARAMA_COAST, 1.0, false);
-      scene.add(tarama);
+    const tarama = createIslandMesh(TARAMA_COAST, 1.0);
+    scene.add(tarama);
 
-      const minna = createIslandMesh(MINNA_COAST, 0.6, false);
-      scene.add(minna);
+    const minna = createIslandMesh(MINNA_COAST, 0.6);
+    scene.add(minna);
 
-      const ogami = createIslandMesh(OGAMI_COAST, 0.8, false);
-      scene.add(ogami);
-    }
+    const ogami = createIslandMesh(OGAMI_COAST, 0.8);
+    scene.add(ogami);
 
-    // Inter-island shallow reef lagoon (skip on mobile)
-    if (!isMobile) {
+    // Inter-island shallow reef lagoon
     const lagoonShape = new THREE.Shape();
     const lagoonPoints: [number, number][] = [
       // Tight lagoon between the islands only
@@ -600,10 +576,7 @@ export default function MiyakoViewer() {
     });
     const lagoonMesh = new THREE.Mesh(lagoonGeo, lagoonMat);
     scene.add(lagoonMesh);
-    } // end !isMobile lagoon
-
-    // Vegetation, roads, buildings (skip on mobile for performance)
-    if (!isMobile) {
+    // Vegetation, roads, buildings
     const isInsideIsland = (wx: number, wz: number, coast: [number, number][]): boolean => {
       // Ray casting point-in-polygon
       let inside = false;
@@ -618,7 +591,7 @@ export default function MiyakoViewer() {
     }
 
     // Instanced vegetation — palm trees, round trees, bushes
-    const MAX_VEG = isMobile ? 80 : 300;
+    const MAX_VEG = 300;
     const dummy = new THREE.Object3D();
 
     // Palm: tall cone (fronds) + cylinder trunk
@@ -712,7 +685,7 @@ export default function MiyakoViewer() {
 
     // Place vegetation on Miyako
     const seed = 42;
-    const miyakoVegCount = isMobile ? 40 : 150;
+    const miyakoVegCount = 150;
     for (let i = 0; i < miyakoVegCount; i++) {
       const rng1 = noise2D(i * 0.1, 0, seed);
       const rng2 = noise2D(0, i * 0.1, seed + 50);
@@ -737,7 +710,7 @@ export default function MiyakoViewer() {
     }
 
     // Vegetation on Irabu
-    const irabuVegCount = isMobile ? 12 : 40;
+    const irabuVegCount = 40;
     for (let i = 0; i < irabuVegCount; i++) {
       const rng1 = noise2D(i * 0.1, 0, seed + 200);
       const rng2 = noise2D(0, i * 0.1, seed + 250);
@@ -931,7 +904,6 @@ export default function MiyakoViewer() {
       cityGroup.add(mesh);
     });
     scene.add(cityGroup);
-    } // end !isMobile vegetation/roads/buildings
 
     // Landmark pins
     const pinMeshes: THREE.Mesh[] = [];
@@ -965,18 +937,16 @@ export default function MiyakoViewer() {
     pinMeshesRef.current = pinMeshes;
 
     // Sparse stars (visible in upper sky during sunset)
-    if (!isMobile) {
-      const starGeo = new THREE.BufferGeometry();
-      const starPositions = new Float32Array(500 * 3);
-      for (let i = 0; i < 500; i++) {
-        starPositions[i * 3] = (Math.random() - 0.5) * 800;
-        starPositions[i * 3 + 1] = Math.random() * 100 + 60;
-        starPositions[i * 3 + 2] = (Math.random() - 0.5) * 800;
-      }
-      starGeo.setAttribute("position", new THREE.BufferAttribute(starPositions, 3));
-      const starMat = new THREE.PointsMaterial({ color: 0xffffff, size: 0.2, transparent: true, opacity: 0.4 });
-      scene.add(new THREE.Points(starGeo, starMat));
+    const starGeo = new THREE.BufferGeometry();
+    const starPositions = new Float32Array(500 * 3);
+    for (let i = 0; i < 500; i++) {
+      starPositions[i * 3] = (Math.random() - 0.5) * 800;
+      starPositions[i * 3 + 1] = Math.random() * 100 + 60;
+      starPositions[i * 3 + 2] = (Math.random() - 0.5) * 800;
     }
+    starGeo.setAttribute("position", new THREE.BufferAttribute(starPositions, 3));
+    const starMat = new THREE.PointsMaterial({ color: 0xffffff, size: 0.2, transparent: true, opacity: 0.4 });
+    scene.add(new THREE.Points(starGeo, starMat));
 
     // Click handler
     const onClick = (event: MouseEvent) => {
@@ -1096,9 +1066,12 @@ export default function MiyakoViewer() {
     <div className="relative w-screen h-screen overflow-hidden">
       <div ref={containerRef} className="absolute inset-0" />
 
-      <div className="absolute top-4 left-4 z-10">
-        <h1 className="text-2xl font-bold text-white drop-shadow-lg">宮古島 3D Map</h1>
-        <p className="text-sm text-white/70">Miyako Island, Okinawa</p>
+      <div className="absolute top-4 left-4 z-10 flex flex-col gap-2 items-start">
+        <div>
+          <h1 className="text-2xl font-bold text-white drop-shadow-lg">宮古島 3D Map</h1>
+          <p className="text-sm text-white/70">Miyako Island, Okinawa</p>
+        </div>
+        <WeatherWidget />
       </div>
 
       <div className="absolute top-4 right-4 z-10 bg-black/50 backdrop-blur-md rounded-xl p-3 max-h-[80vh] overflow-y-auto w-56">
